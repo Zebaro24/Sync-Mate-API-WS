@@ -45,7 +45,7 @@ async def quick_info_movie(
 
 @router.get("/info_movie", response_model=InfoMovieResponse, tags=["Info"])
 async def info_movie(
-    movie_url: str,
+    movie_url: Annotated[str, Query(max_length=2048)],
     service: RezkaService = Depends(get_rezka_service),
 ) -> InfoMovieResponse:
     return await service.info_movie(movie_url)
