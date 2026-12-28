@@ -28,6 +28,11 @@ class RezkaAuthError(RezkaError):
     message = "Rezka login failed: check REZKA_LOGIN and REZKA_PASSWORD"
 
 
+class RezkaPremiumOnly(RezkaError):
+    status = 402
+    message = "Rezka gives this voice to Premium accounts only"
+
+
 class RezkaUnavailable(RezkaError):
     status = 451
     message = (

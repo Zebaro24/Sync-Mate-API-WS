@@ -5,7 +5,7 @@ import pytest
 
 from app.modules.rezka._decoder import StreamDecoder
 from app.modules.rezka._files import file_sizes
-from app.modules.rezka.errors import RezkaBadResponse, RezkaUnavailable
+from app.modules.rezka.errors import RezkaBadResponse, RezkaPremiumOnly, RezkaUnavailable
 from app.modules.rezka.schemas import MovieResponse, SeriesResponse
 from app.modules.rezka.service import RezkaStream
 
@@ -114,7 +114,7 @@ async def test_episodes_are_listed_even_when_video_is_blocked(service, mocker):
         "episodes": '<li data-season_id="1" data-episode_id="1"></li><li data-season_id="1" data-episode_id="2"></li>',
     }
     mocker.patch.object(service, "_request", AsyncMock(return_value=response))
-    assert (await service.get_episodes(646, 1)).seasons == {1: [1, 2]}
+    assert (await service.get_episodes(646, "1")).seasons == {1: [1, 2]}
 
 
 @pytest.mark.asyncio
@@ -128,16 +128,16 @@ async def test_files_carry_sizes_best_first_and_the_next_episode(service, mocker
     }
     request = mocker.patch.object(service, "_request", AsyncMock(return_value=response))
 
-    result = await service.get_files(646, 1, 1, 9)
+    result = await service.get_files(646, "1", 1, 9)
     assert [(f.quality, f.url, f.size) for f in result.files] == [("1080p", "b", 900), ("360p", "a", None)]
     assert result.next is not None and (result.next.season, result.next.episode) == (2, 1)
     sizes.assert_awaited_once_with(["b", "a"])
 
-    await service.get_files(646, 1, 1, 9)
+    await service.get_files(646, "1", 1, 9)
     assert request.await_count == 1
-    await service.get_files(646, 1, 1, 9, fresh=True)
+    await service.get_files(646, "1", 1, 9, fresh=True)
     assert request.await_count == 2
-    assert (await service.get_files(646, 1, 2, 1)).next is None
+    assert (await service.get_files(646, "1", 2, 1)).next is None
 
 
 @pytest.mark.asyncio
@@ -145,11 +145,11 @@ async def test_guest_never_gets_files_cached_for_the_account(service, mocker):
     mocker.patch.object(StreamDecoder, "decode", return_value={"720p": "a"})
     mocker.patch("app.modules.rezka.service.file_sizes", AsyncMock(return_value=[1]))
     mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": "x"}))
-    await service.get_files(1, 2, use_account=True)
+    await service.get_files(1, "2", use_account=True)
 
     mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": False}))
     with pytest.raises(RezkaUnavailable):
-        await service.get_files(1, 2)
+        await service.get_files(1, "2")
 
 
 @pytest.mark.asyncio
@@ -171,3 +171,22 @@ async def test_sizes_survive_a_silent_cdn_and_refuse_plain_http(monkeypatch):
     urls = ["https://cdn.test/ok", "https://cdn.test/gone", "https://cdn.test/redirect", "http://cdn.test/ok"]
     assert await file_sizes(urls) == [42, None, None, None]
     assert not any(url.startswith("http://") for url in seen)
+
+
+@pytest.mark.asyncio
+async def test_version_of_a_movie_goes_to_the_site(service, mocker):
+    mocker.patch.object(StreamDecoder, "decode", return_value={"720p": "a"})
+    mocker.patch("app.modules.rezka.service.file_sizes", AsyncMock(return_value=[1]))
+    request = mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": "x"}))
+    await service.get_files(981, "80d")
+    data = request.await_args.kwargs["data"]
+    assert (data["translator_id"], data["is_director"], data["is_camrip"], data["is_ads"]) == (80, 1, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_premium_voice_is_named_as_such(service, mocker):
+    mocker.patch.object(
+        service, "_request", AsyncMock(return_value={"success": True, "url": False, "premium_content": 1})
+    )
+    with pytest.raises(RezkaPremiumOnly):
+        await service.get_files(1, "2")

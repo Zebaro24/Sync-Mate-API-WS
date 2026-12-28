@@ -208,3 +208,25 @@ async def test_card_and_search_are_cached_but_errors_are_not(service, mocker):
     assert len(await service.search("Рик", 2)) == 2
     assert len(await service.search(" рик ")) == 3
     get.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_voices_keep_language_version_and_premium(service, mocker):
+    html = """
+    <a class="b-translator__item b-prem_translator" data-translator_id="586" data-director="0">Дубляж</a>
+    <a class="b-translator__item" data-translator_id="80" data-director="0">Гоблин</a>
+    <a class="b-translator__item" data-translator_id="80" data-director="1">Гоблин <span>(реж. версия)</span></a>
+    <li class="b-translator__item" data-translator_id="376">HDrezka Studio
+        <img title="Украинский" src="https://static.example/i/flags/ua.png"/></li>
+    <li class="b-translator__item" data-translator_id="238">Оригинал (+субтитры)</li>
+    """
+    mocker.patch.object(service, "get", AsyncMock(return_value=BeautifulSoup(html, "html.parser")))
+    info = await service.info_movie("/1-x.html")
+    assert [(v.key, v.name, v.language, v.country, v.premium) for v in info.voices] == [
+        ("586", "Дубляж", "Русский", "ru", True),
+        ("80", "Гоблин", "Русский", "ru", False),
+        ("80d", "Гоблин (реж. версия)", "Русский", "ru", False),
+        ("376", "HDrezka Studio", "Украинский", "ua", False),
+        ("238", "Оригинал (+субтитры)", "Оригинал", "", False),
+    ]
+    assert info.translators == {586: "Дубляж", 80: "Гоблин", 376: "HDrezka Studio", 238: "Оригинал (+субтитры)"}

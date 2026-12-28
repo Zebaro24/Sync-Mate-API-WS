@@ -71,7 +71,7 @@ async def test_broken_login_is_not_retried_immediately(account, mocker):
     login = mocker.patch.object(session, "_login", AsyncMock(side_effect=RezkaBadResponse()))
     with pytest.raises(RezkaBadResponse):
         await session.cookies()
-    with pytest.raises(RezkaAuthError):
+    with pytest.raises(RezkaBadResponse):  # та же причина, а не «неверный пароль»
         await session.cookies()
     login.assert_awaited_once()
 

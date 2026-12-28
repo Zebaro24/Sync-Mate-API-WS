@@ -13,6 +13,9 @@ logger = logging.getLogger(__name__)
 # Таймауты подобраны под публичный rezka.ag, который иногда отвечает медленно.
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=15.0, write=10.0, pool=5.0)
 
+# Так ходит скрипт самого сайта.
+AJAX_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
+
 
 class RezkaBase:
     URL = httpx.URL(settings.REZKA_URL)
@@ -53,7 +56,13 @@ class RezkaBase:
             proxy=proxy, timeout=_DEFAULT_TIMEOUT, follow_redirects=True, cookies=cookies
         ) as client:
             try:
-                response = await client.request(method, self.URL.join(url), params=params, data=data)
+                response = await client.request(
+                    method,
+                    self.URL.join(url),
+                    params=params,
+                    data=data,
+                    headers=AJAX_HEADERS if is_json else None,
+                )
                 response.raise_for_status()
             except httpx.HTTPError as exc:
                 logger.warning("Rezka %s %s failed: %s", method, url, exc)

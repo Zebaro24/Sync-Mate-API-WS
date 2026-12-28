@@ -29,6 +29,17 @@ class MovieSearchResponse(BaseModel):
     url: str
 
 
+class Voice(BaseModel):
+    """Озвучка. `key` ждут /files и /episodes: id и версия фильма (c — экранка, a — с рекламой, d — режиссёрская)."""
+
+    key: str
+    id: int
+    name: str
+    language: str
+    country: str  # код флага: ru, ua, … ; пусто у оригинала
+    premium: bool = False
+
+
 class InfoMovieResponse(BaseModel):
     id: int
     title: str
@@ -40,6 +51,7 @@ class InfoMovieResponse(BaseModel):
     url: str
     content_type: Optional[str]
     translators: Dict[int, str | None]
+    voices: List[Voice] = []
     default_translator: Optional[int] = None
     image: str = ""
     year: Optional[int] = None

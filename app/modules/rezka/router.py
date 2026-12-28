@@ -17,6 +17,8 @@ from app.modules.rezka.service import RezkaService, RezkaStream
 
 router = APIRouter(tags=["Rezka"])
 
+VoiceKey = Annotated[str, Query(pattern=r"^\d{1,9}c?a?d?$")]
+
 
 @router.get("/quick_search", response_model=List[MovieQuickSearchResponse], tags=["Search"])
 async def quick_search(
@@ -75,17 +77,17 @@ async def series_source(
 
 @router.get("/episodes", response_model=EpisodesResponse, tags=["Info"])
 async def episodes(
-    series_id: int,
-    translator_id: int,
+    title_id: int,
+    voice: VoiceKey,
     stream: RezkaStream = Depends(get_rezka_stream),
 ) -> EpisodesResponse:
-    return await stream.get_episodes(series_id, translator_id)
+    return await stream.get_episodes(title_id, voice)
 
 
 @router.get("/files", response_model=FilesResponse, tags=["Stream"])
 async def files(
     title_id: int,
-    translator_id: int,
+    voice: VoiceKey,
     season: Annotated[int | None, Query(ge=0)] = None,
     episode: Annotated[int | None, Query(ge=0)] = None,
     fresh: bool = False,
@@ -94,4 +96,4 @@ async def files(
 ) -> FilesResponse:
     if (season is None) != (episode is None):
         raise HTTPException(status_code=422, detail="season and episode go together")
-    return await stream.get_files(title_id, translator_id, season, episode, use_account=use_account, fresh=fresh)
+    return await stream.get_files(title_id, voice, season, episode, use_account=use_account, fresh=fresh)

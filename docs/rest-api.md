@@ -445,6 +445,7 @@ location: https://rezka.ag/films/.../123-...html
 |---|---|
 | `200` | Успех — соответствующая схема ответа. |
 | `422` | Отсутствует обязательный query-параметр или неверный тип (например, `movie_id` не число); `movie_url` ведёт не на страницу тайтла Rezka. |
+| `402` | Озвучка только для Premium-аккаунтов Rezka. |
 | `451` | Rezka не отдаёт видео этому региону или аккаунту (`success: true`, `url: false`). Нужен аккаунт (`REZKA_LOGIN`, `REZKA_PASSWORD`, `REZKA_ACCOUNT_TOKEN` и заголовок `X-Api-Token` в запросе) или `PROXIES_LIST`. |
 | `502` | Rezka недоступна (таймаут, 4xx/5xx), отклонила вход или запрос, ответила не JSON (антибот) либо список потоков не декодируется. |
 | `500` | Непредвиденная ошибка парсинга HTML. |
@@ -614,6 +615,7 @@ curl "http://127.0.0.1:8000/api/rezka/quick_info_movie?movie_id=12345"
 | `url` | `str` | Адрес страницы на `REZKA_URL`. |
 | `content_type` | `str \| null` | `"movie"` или `"series"` (или `null`, если плеер не распознан, `service.py:97-107`). |
 | `translators` | `dict[int, str \| null]` | Карта `translator_id → название перевода`. Значение может быть `null`. Если переводов нет, но известен один — `{translate_id: null}`. |
+| `voices` | `list[Voice]` | Все озвучки по порядку сайта: `key` (для `/files`), `id`, `name`, `language`, `country` (код флага, пусто у оригинала), `premium`. Режиссёрская версия — отдельная озвучка с тем же `id` и ключом вида `80d`. |
 | `default_translator` | `int \| null` | Перевод, который сайт включает сам. |
 | `image` | `str` | Постер (может быть пустым). |
 | `year`, `duration`, `country`, `age` | `int` / `str \| null` | Год, длительность, страна, возрастная метка. |
@@ -740,14 +742,14 @@ curl "http://127.0.0.1:8000/api/rezka/series_source?series_id=67890&translator_i
 
 ### `GET /api/rezka/episodes`
 
-Сезоны и серии озвучки без ссылок на видео: `series_id`, `translator_id` → `{"seasons": {"1": [1, 2, 3]}}`.
+Сезоны и серии озвучки без ссылок на видео: `title_id`, `voice` → `{"seasons": {"1": [1, 2, 3]}}`.
 Работает и там, где `series_source` отвечает `451`: список серий Rezka отдаёт гостям.
 
 ---
 
 ### `GET /api/rezka/files`
 
-Файлы фильма (`title_id`, `translator_id`) или серии (ещё `season` и `episode`, только вместе): качества по
+Файлы фильма (`title_id`, `voice` — ключ из `voices`) или серии (ещё `season` и `episode`, только вместе): качества по
 убыванию, размеры в байтах (`null`, если CDN не сказал) и следующая серия.
 
 ```json

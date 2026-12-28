@@ -9,7 +9,8 @@ from app.modules.rezka._cache import CARD_TTL, SHORT_TTL, TtlCache
 from app.modules.rezka._decoder import StreamDecoder
 from app.modules.rezka._files import file_sizes, quality_height
 from app.modules.rezka._session import RezkaSession
-from app.modules.rezka.errors import RezkaBadResponse, RezkaBadUrl, RezkaUnavailable
+from app.modules.rezka._voices import parse_voices, split_key
+from app.modules.rezka.errors import RezkaBadResponse, RezkaBadUrl, RezkaPremiumOnly, RezkaUnavailable
 from app.modules.rezka.schemas import (
     EpisodeRef,
     EpisodesResponse,
@@ -21,6 +22,7 @@ from app.modules.rezka.schemas import (
     QuickInfoMovieResponse,
     SeriesResponse,
     VideoFile,
+    Voice,
 )
 
 logger = logging.getLogger(__name__)
@@ -163,14 +165,15 @@ class RezkaService(RezkaBase):
 
         genres = [text for g in soup.select('span[itemprop="genre"]') if (text := self.get_text(g)) is not None]
 
+        voices = parse_voices(soup)
         translators: dict[int, str | None] = {}
-        for elem in soup.select("li.b-translator__item, a.b-translator__item"):
-            tid_str = elem.get("data-translator_id")
-            if tid_str is None:
-                continue
-            translators[int(str(tid_str))] = self.get_text(elem)
+        for voice in voices:
+            translators.setdefault(voice.id, voice.name)
         if not translators and translate_id:
             translators[translate_id] = None
+            voices = [
+                Voice(key=str(translate_id), id=translate_id, name="По умолчанию", language="Русский", country="ru")
+            ]
 
         facts = self._parse_facts(soup)
         year = _YEAR_RE.search(facts.get("дата выхода") or facts.get("год") or "")
@@ -187,6 +190,7 @@ class RezkaService(RezkaBase):
             url=movie_url,
             content_type=content_type,
             translators=translators,
+            voices=voices,
             default_translator=translate_id if translate_id in translators else None,
             image=str(cover.get("src") or "") if cover else "",
             year=int(year.group()) if year else None,
@@ -216,6 +220,8 @@ class RezkaStream(RezkaBase):
     def _decode_urls(response: dict) -> dict[str, str]:
         """Rezka отвечает success=true и url=false, когда видео закрыто для региона или гостя."""
         url_value = response.get("url")
+        if not url_value and response.get("premium_content"):
+            raise RezkaPremiumOnly()
         if not url_value:
             raise RezkaUnavailable()
         if not isinstance(url_value, str):
@@ -228,25 +234,31 @@ class RezkaStream(RezkaBase):
             raise RezkaBadResponse("Rezka returned no playable mp4 streams")
         return urls
 
-    async def get_movie_source(self, movie_id: int, translator_id: int, *, use_account: bool = False) -> MovieResponse:
-        response = await self._fetch_cdn(
-            {"id": movie_id, "translator_id": translator_id, "action": "get_movie"}, use_account
-        )
-        return MovieResponse(urls=self._decode_urls(response))
+    async def get_movie_source(
+        self,
+        movie_id: int,
+        translator_id: int,
+        *,
+        version: dict[str, int] | None = None,
+        use_account: bool = False,
+    ) -> MovieResponse:
+        data = {"id": movie_id, "translator_id": translator_id, **(version or {}), "action": "get_movie"}
+        return MovieResponse(urls=self._decode_urls(await self._fetch_cdn(data, use_account)))
 
-    async def get_episodes(self, series_id: int, translator_id: int) -> EpisodesResponse:
+    async def get_episodes(self, title_id: int, voice: str) -> EpisodesResponse:
         """Сезоны и серии озвучки. Rezka отдаёт их и гостям, даже когда само видео закрыто."""
-        data = {"id": series_id, "translator_id": translator_id, "action": "get_episodes"}
+        translator_id, _ = split_key(voice)
+        data = {"id": title_id, "translator_id": translator_id, "action": "get_episodes"}
 
         async def load() -> EpisodesResponse:
             return EpisodesResponse(seasons=self._parse_seasons(await self._fetch_cdn(data, use_account=False)))
 
-        return await self._cache.get(("episodes", series_id, translator_id), SHORT_TTL, load)
+        return await self._cache.get(("episodes", title_id, voice), SHORT_TTL, load)
 
     async def get_files(
         self,
         title_id: int,
-        translator_id: int,
+        voice: str,
         season: int | None = None,
         episode: int | None = None,
         *,
@@ -254,11 +266,14 @@ class RezkaStream(RezkaBase):
         fresh: bool = False,
     ) -> FilesResponse:
         """Файлы фильма (без season/episode) или серии: качества, размеры и какая серия следующая."""
+        translator_id, version = split_key(voice)
 
         async def load() -> FilesResponse:
             following = None
             if season is None or episode is None:
-                urls = (await self.get_movie_source(title_id, translator_id, use_account=use_account)).urls
+                urls = (
+                    await self.get_movie_source(title_id, translator_id, version=version, use_account=use_account)
+                ).urls
             else:
                 source = await self.get_series_source(title_id, translator_id, season, episode, use_account=use_account)
                 urls = source.urls
@@ -268,7 +283,7 @@ class RezkaStream(RezkaBase):
             files = [VideoFile(quality=q, url=urls[q], size=size) for q, size in zip(qualities, sizes, strict=True)]
             return FilesResponse(files=files, next=following)
 
-        key = ("files", title_id, translator_id, season, episode, use_account)
+        key = ("files", title_id, voice, season, episode, use_account)
         if fresh:
             self._cache.drop(key)
         return await self._cache.get(key, SHORT_TTL, load)

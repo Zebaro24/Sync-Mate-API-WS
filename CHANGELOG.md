@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Every voice comes with its language, flag, Premium mark and version: a director's cut is a voice of its own.
+
+### Changed
+
+- `GET /api/rezka/files` and `/episodes` take `title_id` and `voice` — a key from `voices` in `info_movie`.
+
+### Fixed
+
+- A failed sign-in to Rezka reports its real reason, and a passing failure is retried in 20 seconds, not 5 minutes.
+
 ## v0.3.1 — 2026-12-28
 
 ### Fixed
