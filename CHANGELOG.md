@@ -12,7 +12,13 @@
 
 ### Fixed
 
-- A failed sign-in to Rezka reports its real reason, and a passing failure is retried in 20 seconds, not 5 minutes.
+- Video links work without an account: `rezka.ag` hides them from guests in some countries, other addresses of the
+  site do not. They are asked in turn, and the one that answers is remembered.
+- The list of links is read in its present, plain form; Premium teasers of a few megabytes are left out.
+
+### Removed
+
+- The Rezka account and the API token: `REZKA_LOGIN`, `REZKA_PASSWORD`, `REZKA_ACCOUNT_TOKEN`.
 
 ## v0.3.1 — 2026-12-28
 

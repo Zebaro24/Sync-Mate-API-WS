@@ -57,7 +57,7 @@ HTTP/WS → main.py
 
 - Все методы `RezkaService` / `RezkaStream` **async**. Из роутеров обязательно `await service.method(...)`.
 - Ожидаемые сбои Rezka — классы из `errors.py` со своим HTTP-статусом. Не глушите их пустым ответом.
-- Видео гостям в части регионов не отдаётся (`url: false` → HTTP 451). Нужен аккаунт: `REZKA_LOGIN` / `REZKA_PASSWORD` (`_session.py`), и только для запросов с `X-Api-Token` = `REZKA_ACCOUNT_TOKEN`: API публичный. Ошибки видео — классы из `errors.py`.
+- Видео берётся с адресов `REZKA_STREAM_URLS` по очереди: `rezka.ag` закрывает его гостям части стран. Аккаунт не нужен и не используется. Ошибки — классы из `errors.py`.
 - Парсинг сезонов в `get_series_source` устойчив к локализации (regex по числу), но всё ещё хрупкий — если Rezka сменит HTML-структуру, ожидайте поломок.
 
 ## Тесты

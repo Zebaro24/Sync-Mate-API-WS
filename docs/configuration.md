@@ -69,9 +69,7 @@ settings = Settings()
 | `debug` (`:15`) | `bool` | `False` | Режим отладки FastAPI (traceback) + анти-энумерация `GET /api/rooms` | `main.py:50`, `modules/room/router.py:28` |
 | `REQUIRED_DOWNLOAD_TIME` (`:17`) | `int` | `15` | Порог буферизации (сек) для старта синхронного воспроизведения | `modules/room/models.py:78` |
 | `REZKA_URL` (`:19`) | `str` | `"https://rezka.ag"` | Базовый URL Rezka для всех HTTP-запросов | `modules/rezka/_base.py:17` |
-| `REZKA_LOGIN` | `str \| None` | `None` | Логин (email) аккаунта Rezka для запросов видео | `modules/rezka/_session.py` |
-| `REZKA_PASSWORD` | `SecretStr \| None` | `None` | Пароль аккаунта Rezka | `modules/rezka/_session.py` |
-| `REZKA_ACCOUNT_TOKEN` | `SecretStr \| None` | `None` | Токен `X-Api-Token`, с которым запрос идёт через аккаунт. Не задан — аккаунт не используется | `modules/rezka/dependencies.py` |
+| `REZKA_STREAM_URLS` | `str` | четыре адреса и `rezka.ag` | Откуда брать видео, через запятую, по порядку | `modules/rezka/service.py` |
 | `PROXIES_LIST` (`:21`) | `list \| str \| None` | `None` | Список HTTP-прокси для запросов к Rezka | `modules/rezka/_base.py:18` |
 
 > Поля-метаданные (`app_name`, `description`, `author`, `version`) технически тоже переопределяемы через окружение (`APP_NAME`, `DESCRIPTION`, …), но менять их так не предполагается — это просто значения по умолчанию для OpenAPI и корневого REST-ответа.
@@ -204,9 +202,7 @@ model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", ex
 | `DEBUG` | `debug` | bool | `False` |
 | `REQUIRED_DOWNLOAD_TIME` | `REQUIRED_DOWNLOAD_TIME` | int | `15` |
 | `REZKA_URL` | `REZKA_URL` | str | `https://rezka.ag` |
-| `REZKA_LOGIN` | `REZKA_LOGIN` | str | `None` |
-| `REZKA_PASSWORD` | `REZKA_PASSWORD` | str (секрет) | `None` |
-| `REZKA_ACCOUNT_TOKEN` | `REZKA_ACCOUNT_TOKEN` | str (секрет) | `None` |
+| `REZKA_STREAM_URLS` | `REZKA_STREAM_URLS` | CSV-строка | см. `app/config.py` |
 | `PROXIES_LIST` | `PROXIES_LIST` | CSV-строка → `list` | `None` |
 
 (Технически также `APP_NAME`, `DESCRIPTION`, `AUTHOR`, `VERSION` — но переопределять их не предполагается.)

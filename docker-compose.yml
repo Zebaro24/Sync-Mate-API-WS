@@ -12,11 +12,6 @@ services:
     image: ghcr.io/zebaro24/sync-mate-api-ws:${APP_VERSION:-latest}
     container_name: sync-mate-api-ws
     restart: unless-stopped
-    environment:
-      # The Rezka account, used only for requests with X-Api-Token = REZKA_ACCOUNT_TOKEN (the bot).
-      - REZKA_LOGIN=${REZKA_LOGIN:-}
-      - REZKA_PASSWORD=${REZKA_PASSWORD:-}
-      - REZKA_ACCOUNT_TOKEN=${REZKA_ACCOUNT_TOKEN:-}
     # Loopback only: cloudflared on the host forwards sync-mate-api-ws.zebaro.dev to localhost.
     ports:
       - "127.0.0.1:${APP_PORT:-8000}:8000"

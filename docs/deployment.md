@@ -37,11 +37,8 @@ other's container as an orphan.
 | Name | Kind | What |
 | --- | --- | --- |
 | `SERVER_SSH_KEY` | secret | the deploy user's private key |
-| `REZKA_LOGIN`, `REZKA_PASSWORD` | secret | the Rezka account |
-| `REZKA_ACCOUNT_TOKEN` | secret | equals the bot's `SYNC_MATE_API_TOKEN` |
 | `SERVER_HOST`, `SERVER_USER`, `SERVER_KNOWN_HOSTS` | variable | how CD reaches the server |
 | `APP_PORT` | variable | the port on `127.0.0.1` the tunnel points at |
 
-Without the three `REZKA_*` values the API works, and video endpoints answer guests only.
 Up to v0.2.6 the compose file lay in `/srv/sync-mate` itself and used `SERVER_PORT` and `SSH_PRIVATE_KEY`:
 do not redeploy those tags.

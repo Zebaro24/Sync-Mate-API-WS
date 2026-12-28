@@ -47,18 +47,16 @@ class RezkaBase:
         params=None,
         data=None,
         is_json: bool = False,
-        cookies: httpx.Cookies | None = None,
+        base: httpx.URL | None = None,
     ) -> Union[dict, BeautifulSoup]:
         proxy = self._get_random_proxy()
         # Логируем только факт использования прокси (yes/no), но НЕ сам URL прокси с кредами.
         logger.debug("Rezka request %s %s (proxy=%s)", method, url, "yes" if proxy else "no")
-        async with httpx.AsyncClient(
-            proxy=proxy, timeout=_DEFAULT_TIMEOUT, follow_redirects=True, cookies=cookies
-        ) as client:
+        async with httpx.AsyncClient(proxy=proxy, timeout=_DEFAULT_TIMEOUT, follow_redirects=True) as client:
             try:
                 response = await client.request(
                     method,
-                    self.URL.join(url),
+                    (base or self.URL).join(url),
                     params=params,
                     data=data,
                     headers=AJAX_HEADERS if is_json else None,

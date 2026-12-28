@@ -2,7 +2,7 @@ from typing import Annotated, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from app.modules.rezka.dependencies import get_rezka_service, get_rezka_stream, may_use_account
+from app.modules.rezka.dependencies import get_rezka_service, get_rezka_stream
 from app.modules.rezka.schemas import (
     EpisodesResponse,
     FilesResponse,
@@ -57,10 +57,9 @@ async def info_movie(
 async def movie_source(
     movie_id: int,
     translator_id: int,
-    use_account: bool = Depends(may_use_account),
     stream: RezkaStream = Depends(get_rezka_stream),
 ) -> MovieResponse:
-    return await stream.get_movie_source(movie_id, translator_id, use_account=use_account)
+    return await stream.get_movie_source(movie_id, translator_id)
 
 
 @router.get("/series_source", response_model=SeriesResponse, tags=["Stream"])
@@ -69,10 +68,9 @@ async def series_source(
     translator_id: int,
     season: int | None = None,
     episode: int | None = None,
-    use_account: bool = Depends(may_use_account),
     stream: RezkaStream = Depends(get_rezka_stream),
 ) -> SeriesResponse:
-    return await stream.get_series_source(series_id, translator_id, season, episode, use_account=use_account)
+    return await stream.get_series_source(series_id, translator_id, season, episode)
 
 
 @router.get("/episodes", response_model=EpisodesResponse, tags=["Info"])
@@ -91,9 +89,8 @@ async def files(
     season: Annotated[int | None, Query(ge=0)] = None,
     episode: Annotated[int | None, Query(ge=0)] = None,
     fresh: bool = False,
-    use_account: bool = Depends(may_use_account),
     stream: RezkaStream = Depends(get_rezka_stream),
 ) -> FilesResponse:
     if (season is None) != (episode is None):
         raise HTTPException(status_code=422, detail="season and episode go together")
-    return await stream.get_files(title_id, voice, season, episode, use_account=use_account, fresh=fresh)
+    return await stream.get_files(title_id, voice, season, episode, fresh=fresh)

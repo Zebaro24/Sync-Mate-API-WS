@@ -5,16 +5,14 @@ import pytest
 
 from app.modules.rezka._decoder import StreamDecoder
 from app.modules.rezka._files import file_sizes
-from app.modules.rezka.errors import RezkaBadResponse, RezkaPremiumOnly, RezkaUnavailable
+from app.modules.rezka.errors import RezkaBadResponse, RezkaNetworkError, RezkaPremiumOnly, RezkaUnavailable
 from app.modules.rezka.schemas import MovieResponse, SeriesResponse
 from app.modules.rezka.service import RezkaStream
 
 
 @pytest.fixture
-def service(mocker):
-    stream = RezkaStream()
-    mocker.patch.object(stream._session, "cookies", AsyncMock(return_value=None))
-    return stream
+def service():
+    return RezkaStream()
 
 
 @pytest.mark.asyncio
@@ -93,19 +91,6 @@ async def test_refused_request_keeps_rezka_message(service, mocker):
 
 
 @pytest.mark.asyncio
-async def test_account_cookies_are_sent_only_on_demand(service, mocker):
-    cookies = httpx.Cookies({"dle_user_id": "42"})
-    mocker.patch.object(service._session, "cookies", AsyncMock(return_value=cookies))
-    mocker.patch.object(StreamDecoder, "decode", return_value={"720p": "url.mp4"})
-    request = mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": "x"}))
-
-    await service.get_movie_source(981, 56, use_account=True)
-    assert request.await_args.kwargs["cookies"] is cookies
-    await service.get_movie_source(981, 56)
-    assert request.await_args.kwargs["cookies"] is None
-
-
-@pytest.mark.asyncio
 async def test_episodes_are_listed_even_when_video_is_blocked(service, mocker):
     response = {
         "success": True,
@@ -138,18 +123,6 @@ async def test_files_carry_sizes_best_first_and_the_next_episode(service, mocker
     await service.get_files(646, "1", 1, 9, fresh=True)
     assert request.await_count == 2
     assert (await service.get_files(646, "1", 2, 1)).next is None
-
-
-@pytest.mark.asyncio
-async def test_guest_never_gets_files_cached_for_the_account(service, mocker):
-    mocker.patch.object(StreamDecoder, "decode", return_value={"720p": "a"})
-    mocker.patch("app.modules.rezka.service.file_sizes", AsyncMock(return_value=[1]))
-    mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": "x"}))
-    await service.get_files(1, "2", use_account=True)
-
-    mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": False}))
-    with pytest.raises(RezkaUnavailable):
-        await service.get_files(1, "2")
 
 
 @pytest.mark.asyncio
@@ -190,3 +163,32 @@ async def test_premium_voice_is_named_as_such(service, mocker):
     )
     with pytest.raises(RezkaPremiumOnly):
         await service.get_files(1, "2")
+
+
+@pytest.mark.asyncio
+async def test_next_address_is_tried_and_the_working_one_is_remembered(service, mocker):
+    service._hosts = [httpx.URL(f"https://{name}.test") for name in ("down", "blocked", "works", "spare")]
+    asked = []
+
+    async def request(method, url, *, data, is_json, base):
+        asked.append(base.host.partition(".")[0])
+        if base.host == "down.test":
+            raise RezkaNetworkError()
+        return {"success": True, "url": "[720p]https://cdn.test/a.mp4" if base.host == "works.test" else False}
+
+    mocker.patch.object(service, "_request", request)
+    assert (await service.get_movie_source(981, 56)).urls == {"720p": "https://cdn.test/a.mp4"}
+    await service.get_movie_source(982, 56)
+    assert asked == ["down", "blocked", "works", "works"]
+
+
+@pytest.mark.asyncio
+async def test_region_block_outweighs_a_dead_address(service, mocker):
+    service._hosts = [httpx.URL("https://a.test"), httpx.URL("https://b.test")]
+    for order in ([{"success": True, "url": False}, RezkaNetworkError()], [RezkaNetworkError(), {"url": False}]):
+        mocker.patch.object(service, "_request", AsyncMock(side_effect=order))
+        with pytest.raises(RezkaUnavailable):
+            await service.get_movie_source(1, 2)
+    mocker.patch.object(service, "_request", AsyncMock(side_effect=RezkaNetworkError()))
+    with pytest.raises(RezkaNetworkError):
+        await service.get_movie_source(1, 2)

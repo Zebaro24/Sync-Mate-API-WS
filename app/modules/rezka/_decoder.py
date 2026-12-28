@@ -36,13 +36,17 @@ class StreamDecoder:
         logger.debug("StreamDecoder.decode input len=%d head=%.80s", len(base64_encoded_stream), base64_encoded_stream)
         try:
 
-            decoded = cls._decode_stream_base64(base64_encoded_stream)
+            # Сейчас список приходит открытым текстом; зашифрованный начинался с «#h».
+            is_plain = base64_encoded_stream.lstrip().startswith("[")
+            decoded = base64_encoded_stream if is_plain else cls._decode_stream_base64(base64_encoded_stream)
         except Exception as e:
             raise Exception(f"Error during decoding: {e}")
         logger.debug("StreamDecoder decoded base64 → len=%d parts=%d", len(decoded), decoded.count(",") + 1)
 
         streams: dict[str, str] = {}
         for part in decoded.split(","):
+            if "pjs-prem-quality" in part:
+                continue  # вместо фильма там ролик на несколько мегабайт
             part = cls._HTML_TAG_PATTERN.sub("", part)
             match = cls._QUALITY_PATTERN.match(part)
             if not match:

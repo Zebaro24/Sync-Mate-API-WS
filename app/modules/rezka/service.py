@@ -2,15 +2,22 @@ import logging
 import re
 from typing import List, cast
 
+import httpx
 from bs4 import BeautifulSoup
 
+from app.config import settings
 from app.modules.rezka._base import RezkaBase
 from app.modules.rezka._cache import CARD_TTL, SHORT_TTL, TtlCache
 from app.modules.rezka._decoder import StreamDecoder
 from app.modules.rezka._files import file_sizes, quality_height
-from app.modules.rezka._session import RezkaSession
 from app.modules.rezka._voices import parse_voices, split_key
-from app.modules.rezka.errors import RezkaBadResponse, RezkaBadUrl, RezkaPremiumOnly, RezkaUnavailable
+from app.modules.rezka.errors import (
+    RezkaBadResponse,
+    RezkaBadUrl,
+    RezkaError,
+    RezkaPremiumOnly,
+    RezkaUnavailable,
+)
 from app.modules.rezka.schemas import (
     EpisodeRef,
     EpisodesResponse,
@@ -203,15 +210,33 @@ class RezkaService(RezkaBase):
 
 class RezkaStream(RezkaBase):
     def __init__(self) -> None:
-        self._session = RezkaSession()
         self._cache = TtlCache()
+        self._hosts = [httpx.URL(url.strip()) for url in settings.REZKA_STREAM_URLS.split(",") if url.strip()]
 
-    async def _fetch_cdn(self, data: dict, use_account: bool) -> dict:
-        cookies = await self._session.cookies() if use_account else None
-        response = cast(
-            dict,
-            await self._request("POST", "/ajax/get_cdn_series/", data=data, is_json=True, cookies=cookies),
-        )
+    async def _fetch_cdn(self, data: dict, need_url: bool = True) -> dict:
+        """Спросить адреса по очереди; ответивший становится первым, чтобы не перебирать их каждый раз."""
+        failure: RezkaError | None = None
+        for host in list(self._hosts):
+            try:
+                response = await self._ask(host, data)
+            except RezkaError as exc:
+                logger.info("Rezka %s did not answer: %s", host.host, exc.detail)
+                failure = failure or exc
+                continue
+            if str(response.get("premium_content") or "0") != "0":
+                raise RezkaPremiumOnly()  # на всех адресах одно и то же: ссылка есть, но ведёт на заглушку
+            if need_url and not response.get("url"):
+                logger.info("Rezka %s keeps the video from this region", host.host)
+                failure = RezkaUnavailable()  # объясняет больше, чем сбой соседнего адреса
+                continue
+            if self._hosts[0] != host:
+                self._hosts.remove(host)
+                self._hosts.insert(0, host)
+            return response
+        raise failure or RezkaUnavailable()
+
+    async def _ask(self, host: httpx.URL, data: dict) -> dict:
+        response = cast(dict, await self._request("POST", "/ajax/get_cdn_series/", data=data, is_json=True, base=host))
         if response.get("success") is False:
             raise RezkaBadResponse(f"Rezka refused the request: {response.get('message') or 'no reason given'}")
         return response
@@ -220,8 +245,6 @@ class RezkaStream(RezkaBase):
     def _decode_urls(response: dict) -> dict[str, str]:
         """Rezka отвечает success=true и url=false, когда видео закрыто для региона или гостя."""
         url_value = response.get("url")
-        if not url_value and response.get("premium_content"):
-            raise RezkaPremiumOnly()
         if not url_value:
             raise RezkaUnavailable()
         if not isinstance(url_value, str):
@@ -240,10 +263,9 @@ class RezkaStream(RezkaBase):
         translator_id: int,
         *,
         version: dict[str, int] | None = None,
-        use_account: bool = False,
     ) -> MovieResponse:
         data = {"id": movie_id, "translator_id": translator_id, **(version or {}), "action": "get_movie"}
-        return MovieResponse(urls=self._decode_urls(await self._fetch_cdn(data, use_account)))
+        return MovieResponse(urls=self._decode_urls(await self._fetch_cdn(data)))
 
     async def get_episodes(self, title_id: int, voice: str) -> EpisodesResponse:
         """Сезоны и серии озвучки. Rezka отдаёт их и гостям, даже когда само видео закрыто."""
@@ -251,7 +273,7 @@ class RezkaStream(RezkaBase):
         data = {"id": title_id, "translator_id": translator_id, "action": "get_episodes"}
 
         async def load() -> EpisodesResponse:
-            return EpisodesResponse(seasons=self._parse_seasons(await self._fetch_cdn(data, use_account=False)))
+            return EpisodesResponse(seasons=self._parse_seasons(await self._fetch_cdn(data, need_url=False)))
 
         return await self._cache.get(("episodes", title_id, voice), SHORT_TTL, load)
 
@@ -261,8 +283,6 @@ class RezkaStream(RezkaBase):
         voice: str,
         season: int | None = None,
         episode: int | None = None,
-        *,
-        use_account: bool = False,
         fresh: bool = False,
     ) -> FilesResponse:
         """Файлы фильма (без season/episode) или серии: качества, размеры и какая серия следующая."""
@@ -271,11 +291,9 @@ class RezkaStream(RezkaBase):
         async def load() -> FilesResponse:
             following = None
             if season is None or episode is None:
-                urls = (
-                    await self.get_movie_source(title_id, translator_id, version=version, use_account=use_account)
-                ).urls
+                urls = (await self.get_movie_source(title_id, translator_id, version=version)).urls
             else:
-                source = await self.get_series_source(title_id, translator_id, season, episode, use_account=use_account)
+                source = await self.get_series_source(title_id, translator_id, season, episode)
                 urls = source.urls
                 following = self._next_episode(source.seasons, season, episode)
             qualities = sorted(urls, key=quality_height, reverse=True)
@@ -283,7 +301,7 @@ class RezkaStream(RezkaBase):
             files = [VideoFile(quality=q, url=urls[q], size=size) for q, size in zip(qualities, sizes, strict=True)]
             return FilesResponse(files=files, next=following)
 
-        key = ("files", title_id, voice, season, episode, use_account)
+        key = ("files", title_id, voice, season, episode)
         if fresh:
             self._cache.drop(key)
         return await self._cache.get(key, SHORT_TTL, load)
@@ -299,8 +317,6 @@ class RezkaStream(RezkaBase):
         translator_id: int,
         season: int | None = None,
         episode: int | None = None,
-        *,
-        use_account: bool = False,
     ) -> SeriesResponse:
         data: dict = {"id": series_id, "translator_id": translator_id, "action": "get_episodes"}
         if season is not None:
@@ -308,7 +324,7 @@ class RezkaStream(RezkaBase):
         if episode is not None:
             data["episode"] = episode
 
-        response = await self._fetch_cdn(data, use_account)
+        response = await self._fetch_cdn(data)
         urls = self._decode_urls(response)
         return SeriesResponse(seasons=self._parse_seasons(response), urls=urls)
 

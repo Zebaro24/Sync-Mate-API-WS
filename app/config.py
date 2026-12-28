@@ -1,7 +1,6 @@
 import tomllib
 from pathlib import Path
 
-from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,11 +33,11 @@ class Settings(BaseSettings):
 
     REZKA_URL: str = "https://rezka.ag"
 
-    # Аккаунт Rezka. Гостям в ряде регионов сайт не отдаёт видео ("url": false), вошедшим — отдаёт.
-    REZKA_LOGIN: str | None = None
-    REZKA_PASSWORD: SecretStr | None = None
-    # Аккаунт используется только для запросов с этим токеном в X-Api-Token; без токена — все гости.
-    REZKA_ACCOUNT_TOKEN: SecretStr | None = None
+    # Откуда брать само видео, по порядку. rezka.ag закрывает его гостям части стран (Германия — среди них),
+    # эти адреса того же сайта — нет; id тайтлов и озвучек у всех одни.
+    REZKA_STREAM_URLS: str = (
+        "https://hdrezka.me,https://rezka-ua.org,https://rezka-ua.tv,https://hdrezka.website,https://rezka.ag"
+    )
 
     PROXIES_LIST: list | str | None = None
 
