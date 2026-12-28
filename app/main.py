@@ -64,5 +64,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+@app.get("/health", tags=["General"])
+async def health() -> dict[str, str]:
+    """Для Docker и CD: процесс жив и какая это версия."""
+    return {"status": "ok", "version": settings.version}
+
+
 app.include_router(api_router, prefix="/api")
 app.include_router(ws_router, prefix="/ws")

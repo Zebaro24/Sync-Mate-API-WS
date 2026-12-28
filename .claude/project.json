@@ -1,0 +1,136 @@
+{
+  "template": {
+    "version": "1.10.1",
+    "profile": "solo",
+    "addons": [
+      "deploy"
+    ],
+    "overrides": []
+  },
+  "project": {
+    "name": "sync-mate-api-ws",
+    "description": "FastAPI + WebSocket server: rooms for synchronized watching and Rezka metadata",
+    "ui_language": null
+  },
+  "git": {
+    "main_branch": "main",
+    "protected_branches": [],
+    "release_tag_pattern": "^v\\d+\\.\\d+\\.\\d+"
+  },
+  "gate": {
+    "base_ref": "origin/main",
+    "targets": {
+      "app": {
+        "dir": ".",
+        "checks": [
+          {
+            "name": "black",
+            "kind": "lint",
+            "cmd": [
+              "poetry",
+              "run",
+              "black",
+              "--check",
+              "app",
+              "tests"
+            ]
+          },
+          {
+            "name": "isort",
+            "kind": "lint",
+            "cmd": [
+              "poetry",
+              "run",
+              "isort",
+              "--check-only",
+              "app",
+              "tests"
+            ]
+          },
+          {
+            "name": "flake8",
+            "kind": "lint",
+            "cmd": [
+              "poetry",
+              "run",
+              "flake8",
+              "app",
+              "tests"
+            ]
+          },
+          {
+            "name": "mypy",
+            "kind": "lint",
+            "cmd": [
+              "poetry",
+              "run",
+              "mypy",
+              "app"
+            ]
+          },
+          {
+            "name": "bandit",
+            "kind": "lint",
+            "cmd": [
+              "poetry",
+              "run",
+              "bandit",
+              "-q",
+              "-c",
+              "pyproject.toml",
+              "-r",
+              "app"
+            ]
+          },
+          {
+            "name": "arch",
+            "kind": "lint",
+            "cmd": [
+              "python",
+              "scripts/arch_lint.py"
+            ]
+          },
+          {
+            "name": "deploy",
+            "kind": "lint",
+            "cmd": [
+              "python",
+              "scripts/deploy.py"
+            ]
+          },
+          {
+            "name": "pytest",
+            "kind": "test",
+            "cmd": [
+              "poetry",
+              "run",
+              "pytest",
+              "-q",
+              "-p",
+              "no:cacheprovider"
+            ],
+            "args_ok": true
+          },
+          {
+            "name": "coverage",
+            "kind": "test",
+            "strict": true,
+            "cmd": [
+              "poetry",
+              "run",
+              "pytest",
+              "-q",
+              "-p",
+              "no:cacheprovider",
+              "--cov=app",
+              "--cov-report=term-missing"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "release": {
+    "version_file": "pyproject.toml"
+  }
+}

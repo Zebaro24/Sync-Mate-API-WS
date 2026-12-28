@@ -69,6 +69,9 @@ settings = Settings()
 | `debug` (`:15`) | `bool` | `False` | Режим отладки FastAPI (traceback) + анти-энумерация `GET /api/rooms` | `main.py:50`, `modules/room/router.py:28` |
 | `REQUIRED_DOWNLOAD_TIME` (`:17`) | `int` | `15` | Порог буферизации (сек) для старта синхронного воспроизведения | `modules/room/models.py:78` |
 | `REZKA_URL` (`:19`) | `str` | `"https://rezka.ag"` | Базовый URL Rezka для всех HTTP-запросов | `modules/rezka/_base.py:17` |
+| `REZKA_LOGIN` | `str \| None` | `None` | Логин (email) аккаунта Rezka для запросов видео | `modules/rezka/_session.py` |
+| `REZKA_PASSWORD` | `SecretStr \| None` | `None` | Пароль аккаунта Rezka | `modules/rezka/_session.py` |
+| `REZKA_ACCOUNT_TOKEN` | `SecretStr \| None` | `None` | Токен `X-Api-Token`, с которым запрос идёт через аккаунт. Не задан — аккаунт не используется | `modules/rezka/dependencies.py` |
 | `PROXIES_LIST` (`:21`) | `list \| str \| None` | `None` | Список HTTP-прокси для запросов к Rezka | `modules/rezka/_base.py:18` |
 
 > Поля-метаданные (`app_name`, `description`, `author`, `version`) технически тоже переопределяемы через окружение (`APP_NAME`, `DESCRIPTION`, …), но менять их так не предполагается — это просто значения по умолчанию для OpenAPI и корневого REST-ответа.
@@ -169,7 +172,7 @@ model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", ex
 | `env_file_encoding` | `"utf-8"` | Кодировка файла |
 | `extra` | `"ignore"` | Неизвестные переменные в `.env`/окружении **игнорируются**, а не вызывают ошибку |
 
-`extra="ignore"` — ключевой момент: в `.env` лежат и переменные, которые `Settings` не объявляет (например `SERVER_PORT`, `CLOUDFLARE_TUNNEL_TOKEN` — их читают Compose и `Makefile`, а не Pydantic). Без `extra="ignore"` Pydantic упал бы на них с `ValidationError`.
+`extra="ignore"` — ключевой момент: в `.env` лежат и переменные, которые `Settings` не объявляет (например `APP_PORT`, `CLOUDFLARE_TUNNEL_TOKEN` — их читают Compose и `Makefile`, а не Pydantic). Без `extra="ignore"` Pydantic упал бы на них с `ValidationError`.
 
 ### Путь к `.env` — важная тонкость
 
@@ -201,6 +204,9 @@ model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", ex
 | `DEBUG` | `debug` | bool | `False` |
 | `REQUIRED_DOWNLOAD_TIME` | `REQUIRED_DOWNLOAD_TIME` | int | `15` |
 | `REZKA_URL` | `REZKA_URL` | str | `https://rezka.ag` |
+| `REZKA_LOGIN` | `REZKA_LOGIN` | str | `None` |
+| `REZKA_PASSWORD` | `REZKA_PASSWORD` | str (секрет) | `None` |
+| `REZKA_ACCOUNT_TOKEN` | `REZKA_ACCOUNT_TOKEN` | str (секрет) | `None` |
 | `PROXIES_LIST` | `PROXIES_LIST` | CSV-строка → `list` | `None` |
 
 (Технически также `APP_NAME`, `DESCRIPTION`, `AUTHOR`, `VERSION` — но переопределять их не предполагается.)
@@ -209,11 +215,11 @@ model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", ex
 
 | Имя переменной | Кто читает | Назначение |
 |---|---|---|
-| `SERVER_PORT` | `docker-compose.yml:8` (`${SERVER_PORT:-8000}`), `cd.yml:87` | Внешний порт публикации контейнера (дефолт `8000`) |
+| `APP_PORT` | `docker-compose.yml:8` (`${APP_PORT:-8000}`), `cd.yml:87` | Внешний порт публикации контейнера (дефолт `8000`) |
 | `CLOUDFLARE_TUNNEL_TOKEN` | `Makefile:24`, `Makefile:35` | Токен именованного туннеля Cloudflare для целей `tunnel`/`run` |
 | `PORT` | `Makefile:4` (`PORT ?= 8000`) | Порт uvicorn для локальных целей `dev`/`tunnel-quick`/`run` (это Make-переменная, не из `.env`, если её там нет) |
 
-`Makefile` в строках 1-2 делает `include .env` + `export`, то есть **все** переменные из `.env` экспортируются в окружение для дочерних команд (`docker compose`, `cloudflared`, `uvicorn`). Именно так `SERVER_PORT` и `CLOUDFLARE_TUNNEL_TOKEN` из `.env` попадают в Compose и туннель.
+`Makefile` в строках 1-2 делает `include .env` + `export`, то есть **все** переменные из `.env` экспортируются в окружение для дочерних команд (`docker compose`, `cloudflared`, `uvicorn`). Именно так `APP_PORT` и `CLOUDFLARE_TUNNEL_TOKEN` из `.env` попадают в Compose и туннель.
 
 ---
 
@@ -290,13 +296,13 @@ services:
     container_name: sync-mate-api-ws
     restart: unless-stopped
     ports:
-      - "${SERVER_PORT:-8000}:8000"
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
 ```
 
 (`docker-compose.yml:1-8`)
 
 - **Сервис ровно один** — `sync-mate-api-ws`. Сервис `cloudflared` из Compose **удалён** (коммит `f0c7443` «Remove cloudflared from docker-compose»). Туннель теперь поднимается отдельно (через `Makefile`-цели `tunnel`/`run` локально, либо инфраструктурно на сервере), а не как часть Compose-стека.
-- Публикация порта: `${SERVER_PORT:-8000}:8000` — внешний порт берётся из `SERVER_PORT`, иначе `8000`; внутри контейнера всегда `8000`.
+- Публикация порта: `${APP_PORT:-8000}:8000` — внешний порт берётся из `APP_PORT`, иначе `8000`; внутри контейнера всегда `8000`.
 - `restart: unless-stopped` — автоперезапуск контейнера.
 - `image: ghcr.io/zebaro24/sync-mate-api-ws:latest` — образ из GHCR (его собирает CD).
 
@@ -325,7 +331,7 @@ services:
 
 Триггер: пуш тега `v*` (`cd.yml:3-6`). Шаги:
 1. `build-and-push` — собирает Docker-образ, тегирует версией из тега и `latest`, пушит в GHCR (`cd.yml:46-54`).
-2. `deploy` — по SSH копирует `docker-compose.yml` на сервер, экспортирует `SERVER_PORT=${{ vars.SERVER_PORT }}` (`cd.yml:87`) и поднимает стек `docker compose -p sync-mate up -d --pull always` (`cd.yml:89`), затем `docker image prune -f`.
+2. `deploy` — по SSH копирует `docker-compose.yml` на сервер, экспортирует `APP_PORT=${{ vars.APP_PORT }}` (`cd.yml:87`) и поднимает стек `docker compose -p sync-mate up -d --pull always` (`cd.yml:89`), затем `docker image prune -f`.
 
 URL прод-окружения: `https://sync-mate-api-ws.zebaro.dev` (`cd.yml:61`).
 
@@ -333,9 +339,9 @@ URL прод-окружения: `https://sync-mate-api-ws.zebaro.dev` (`cd.yml:
 
 ## 9. Секреты и `.env`
 
-- `.env` указан в `.gitignore` (`/.gitignore:139`, плюс `.envrc` на `:140`), **но физически присутствует** в рабочем дереве `Sync-Mate-API-WS/.env` и содержит **реальный секрет** — `CLOUDFLARE_TUNNEL_TOKEN` (а также `SERVER_PORT` и при необходимости `PROXIES_LIST`).
+- `.env` указан в `.gitignore` (`/.gitignore:139`, плюс `.envrc` на `:140`), **но физически присутствует** в рабочем дереве `Sync-Mate-API-WS/.env` и содержит **реальный секрет** — `CLOUDFLARE_TUNNEL_TOKEN` (а также `APP_PORT` и при необходимости `PROXIES_LIST`).
 - **НЕ читать и не печатать содержимое `.env`.** Не редактировать без явной необходимости и не коммитить изменения файла.
-- Прочие секреты живут в GitHub: `secrets.PROXIES_LIST` (CI), `secrets.GITHUB_TOKEN`, `secrets.SERVER_HOST`, `secrets.SERVER_USER`, `secrets.SSH_PRIVATE_KEY` и `vars.SERVER_PORT` (CD).
+- Прочие секреты живут в GitHub: `secrets.PROXIES_LIST` (CI), `secrets.GITHUB_TOKEN`, `secrets.SERVER_HOST`, `secrets.SERVER_USER`, `secrets.SERVER_SSH_KEY` и `vars.APP_PORT` (CD).
 
 ---
 
@@ -343,7 +349,7 @@ URL прод-окружения: `https://sync-mate-api-ws.zebaro.dev` (`cd.yml:
 
 - **CWD имеет значение.** `env_file=".env"` относителен рабочей директории — запускайте из корня `Sync-Mate-API-WS/`, иначе `.env` не подхватится (останутся дефолты).
 - **`PROXIES_LIST=` (пустая строка)** даёт `[""]`, а не `[]`; это ломает выбор прокси. Не задавайте переменную вовсе, если прокси не нужны.
-- **`extra="ignore"`** позволяет держать в `.env` инфраструктурные переменные (`SERVER_PORT`, `CLOUDFLARE_TUNNEL_TOKEN`), которые Pydantic не знает, — они не вызывают ошибок валидации.
+- **`extra="ignore"`** позволяет держать в `.env` инфраструктурные переменные (`APP_PORT`, `CLOUDFLARE_TUNNEL_TOKEN`), которые Pydantic не знает, — они не вызывают ошибок валидации.
 - **Конфигурация иммутабельна в рантайме.** `RezkaBase.URL` / `RezkaBase.PROXIES_LIST` фиксируются при импорте; смена окружения после старта процесса требует перезапуска.
 - **CI ≠ совместимость.** Объявлено `python = "^3.11"`, но CI/тесты идут только на 3.13.
 - **Compose — один сервис.** `cloudflared` убран из Compose; туннель поднимается отдельно.

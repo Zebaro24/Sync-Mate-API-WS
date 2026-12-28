@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Video for a Rezka account: guests get no links in some regions, so the server signs in with its own account.
+  Only requests with the API token use it; everyone else stays a guest.
+- `GET /api/rezka/files`: every quality of a movie or an episode with its size, and which episode comes next.
+- `GET /api/rezka/episodes`: seasons and episodes even where the video itself is blocked.
+- `info_movie` returns the poster, year, duration, country, age, status and default voice, and accepts a link
+  from any Rezka mirror.
+- `GET /health` with the version.
+
+### Changed
+
+- Search, cards, episodes and files are cached for a while: repeated requests answer at once.
+- Errors say what happened: 451 for a blocked video, 502 when Rezka is down or answers nonsense, 422 for a bad link.
+- Deployed by the shared pipeline: a failed health check brings the previous version back.
+
+### Fixed
+
+- Quality labels that Rezka wraps in HTML are read.
+
 ## v0.2.6 — 2026-06-28
 
 - _describe what shipped_

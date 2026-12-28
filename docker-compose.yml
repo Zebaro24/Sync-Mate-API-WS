@@ -1,8 +1,29 @@
+# The deploy standard (scripts/deploy.py, checked in the gate). The API and the bot are one product and one
+# compose project, `sync-mate`: the bot reaches the API inside the network. Server dir: /srv/sync-mate/sync-mate-api-ws.
+# Every value comes from the GitHub environment `prod` through CD.
+name: sync-mate
+
+x-deploy:
+  group: sync-mate
+
 services:
   sync-mate-api-ws:
     build: .
-    image: ghcr.io/zebaro24/sync-mate-api-ws:latest
+    image: ghcr.io/zebaro24/sync-mate-api-ws:${APP_VERSION:-latest}
     container_name: sync-mate-api-ws
     restart: unless-stopped
+    environment:
+      # The Rezka account, used only for requests with X-Api-Token = REZKA_ACCOUNT_TOKEN (the bot).
+      - REZKA_LOGIN=${REZKA_LOGIN:-}
+      - REZKA_PASSWORD=${REZKA_PASSWORD:-}
+      - REZKA_ACCOUNT_TOKEN=${REZKA_ACCOUNT_TOKEN:-}
+    # Loopback only: cloudflared on the host forwards sync-mate-api-ws.zebaro.dev to localhost.
     ports:
-      - "${SERVER_PORT:-8000}:8000"
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s

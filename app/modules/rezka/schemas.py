@@ -40,10 +40,39 @@ class InfoMovieResponse(BaseModel):
     url: str
     content_type: Optional[str]
     translators: Dict[int, str | None]
+    default_translator: Optional[int] = None
+    image: str = ""
+    year: Optional[int] = None
+    duration: Optional[str] = None
+    country: Optional[str] = None
+    age: Optional[str] = None
+    status: Optional[str] = None
 
 
 class MovieResponse(BaseModel):
     urls: Dict[str, str]
+
+
+class EpisodesResponse(BaseModel):
+    seasons: Dict[int, List[int]]
+
+
+class EpisodeRef(BaseModel):
+    season: int
+    episode: int
+
+
+class VideoFile(BaseModel):
+    quality: str
+    url: str
+    size: Optional[int]
+
+
+class FilesResponse(BaseModel):
+    """Видеофайлы одного фильма или серии, лучшее качество первым."""
+
+    files: List[VideoFile]
+    next: Optional[EpisodeRef] = None
 
 
 class SeriesResponse(BaseModel):

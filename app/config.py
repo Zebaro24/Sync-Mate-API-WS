@@ -1,4 +1,14 @@
+import tomllib
+from pathlib import Path
+
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _project_version() -> str:
+    """Версия живёт в одном месте — pyproject.toml, её же поднимает scripts/release.py."""
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["tool"]["poetry"]["version"])
 
 
 class Settings(BaseSettings):
@@ -10,7 +20,7 @@ class Settings(BaseSettings):
         "from YouTube and Rezka.ag."
     )
     author: str = "Zebaro (zebaro.dev)"
-    version: str = "0.2.6"
+    version: str = _project_version()
 
     debug: bool = False
 
@@ -23,6 +33,12 @@ class Settings(BaseSettings):
     READY_TIMEOUT: float = 30.0
 
     REZKA_URL: str = "https://rezka.ag"
+
+    # Аккаунт Rezka. Гостям в ряде регионов сайт не отдаёт видео ("url": false), вошедшим — отдаёт.
+    REZKA_LOGIN: str | None = None
+    REZKA_PASSWORD: SecretStr | None = None
+    # Аккаунт используется только для запросов с этим токеном в X-Api-Token; без токена — все гости.
+    REZKA_ACCOUNT_TOKEN: SecretStr | None = None
 
     PROXIES_LIST: list | str | None = None
 

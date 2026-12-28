@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 import pytest
 from bs4 import BeautifulSoup
 
+from app.modules.rezka.errors import RezkaBadUrl, RezkaNetworkError
 from app.modules.rezka.service import RezkaService
 
 HTML_QUICK_SEARCH = """
@@ -47,6 +48,15 @@ HTML_INFO = """
 <span itemprop="genre">Фантастика</span>
 <span itemprop="genre">Комедия</span>
 <li class="b-translator__item" data-translator_id="1">Озвучка 1</li>
+<li class="b-translator__item" data-translator_id="678">Озвучка 2</li>
+<div class="b-sidecover"><a><img src="https://static.example/poster.jpg"/></a></div>
+<div class="b-post__infolast">Завершен (все серии)</div>
+<table class="b-post__info">
+  <tr><td><h2>Дата выхода</h2>:</td><td>2 декабря <a>2013 года</a></td></tr>
+  <tr><td><h2>Страна</h2>:</td><td><a>США</a>, <a>Канада</a></td></tr>
+  <tr><td><h2>Возраст</h2>:</td><td>18+ только для взрослых</td></tr>
+  <tr><td><h2>Время</h2>:</td><td>22 мин.</td></tr>
+</table>
 """
 
 
@@ -134,3 +144,67 @@ async def test_info_movie_parses_all_fields(service, mocker):
     assert info.rating["imdb"] == "9.0"
     assert info.translators[1] == "Озвучка 1"
     assert info.content_type == "movie"
+
+
+@pytest.mark.asyncio
+async def test_info_movie_parses_card_facts(service, mocker):
+    mocker.patch.object(service, "get", AsyncMock(return_value=BeautifulSoup(HTML_INFO, "html.parser")))
+
+    info = await service.info_movie("https://rezka.ag/cartoons/12345-rik.html")
+    assert (info.year, info.duration, info.country, info.age) == (2013, "22 мин", "США, Канада", "18+")
+    assert info.image == "https://static.example/poster.jpg"
+    assert info.status == "Завершен (все серии)"
+    assert info.default_translator == 678
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "link",
+    [
+        "/series/x/12345-rik.html",
+        "https://rezka.ag/series/x/12345-rik.html",
+        "http://hdrezka-mirror.example/series/x/12345-rik.html?t=1#c",
+        "смотри https://hdrezka.ac/series/x/12345-rik.html вот",
+        "https://rezka.internal:8443/series/x/12345-rik.html",
+    ],
+)
+async def test_any_mirror_opens_the_configured_site(service, mocker, link):
+    get = mocker.patch.object(service, "get", AsyncMock(return_value=BeautifulSoup(HTML_INFO, "html.parser")))
+    info = await service.info_movie(link)
+    get.assert_awaited_once_with("https://rezka.ag/series/x/12345-rik.html")
+    assert info.url == "https://rezka.ag/series/x/12345-rik.html"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://127.0.0.1:8000/1-a.html",
+        "https://evil.test/1-a.html",
+        "//evil.test/1-a.html",
+        "https://rezka.ag@evil.test/1-a.html",
+        "https://rezka.ag/films/",
+        "матрица",
+    ],
+)
+async def test_info_movie_refuses_other_links(service, mocker, link):
+    get = mocker.patch.object(service, "get", AsyncMock())
+    with pytest.raises(RezkaBadUrl):
+        await service.info_movie(link)
+    get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_card_and_search_are_cached_but_errors_are_not(service, mocker):
+    card = BeautifulSoup(HTML_INFO, "html.parser")
+    get = mocker.patch.object(service, "get", AsyncMock(side_effect=[RezkaNetworkError(), card]))
+    with pytest.raises(RezkaNetworkError):
+        await service.info_movie("/12345-rik.html")
+    first = await service.info_movie("/12345-rik.html")
+    assert await service.info_movie("https://hdrezka.ac/12345-rik.html") == first
+    assert get.await_count == 2
+
+    get = mocker.patch.object(service, "get", AsyncMock(return_value=BeautifulSoup(HTML_SEARCH * 3, "html.parser")))
+    assert len(await service.search("Рик", 2)) == 2
+    assert len(await service.search(" рик ")) == 3
+    get.assert_awaited_once()

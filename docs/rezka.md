@@ -129,21 +129,8 @@ async def _request(self, method, url, *, params=None, data=None, is_json=False):
 
 ### 5.1 `get_movie_source` — `service.py:143-152`
 
-```python
-async def get_movie_source(self, movie_id: int, translator_id: int) -> MovieResponse:
-    response = await self.post(
-        "/ajax/get_cdn_series/",
-        data={"id": movie_id, "translator_id": translator_id, "action": "get_movie"},
-        is_json=True,
-    )
-    url_value = response.get("url")
-    if not isinstance(url_value, str):
-        raise ValueError(f"url must be str, got {type(url_value).__name__}")
-    return MovieResponse(urls=StreamDecoder.decode(url_value))
-```
-
-- **Запрос:** `POST /ajax/get_cdn_series/`, `action=get_movie`, `is_json=True`.
-- Поле `url` из JSON — обфусцированная строка плейлиста; проверяется, что это `str` (иначе `ValueError` → 500), и отдаётся в `StreamDecoder.decode`.
+- **Запрос:** `POST /ajax/get_cdn_series/`, `action=get_movie` — через `_fetch_cdn`, с cookies аккаунта, если он задан (§5.5).
+- Поле `url` из JSON — обфусцированная строка плейлиста; `_decode_urls` проверяет её и отдаёт в `StreamDecoder.decode`.
 - **Возврат:** `MovieResponse(urls={качество: mp4_url})`.
 
 ### 5.2 `get_series_source` — `service.py:154-190`
@@ -212,6 +199,14 @@ for elem in season_elems:
 
 > **Гочи (см. `Sync-Mate-API-WS/CLAUDE.md`):** парсинг сезонов устойчив к локализации (regex по числу), но всё ещё хрупкий. При смене HTML-структуры Rezka ждите поломок именно здесь и в `info_movie`.
 
+### 5.5 Доступ к видео: регион и аккаунт
+
+Гостям в части регионов Rezka показывает «видео не доступно в вашем регионе», а AJAX отвечает `success: true`, `url: false`. Вошедшим аккаунтам ссылки отдаются. Поэтому `RezkaSession` (`_session.py`) один раз входит через `/ajax/login/` с `REZKA_LOGIN` / `REZKA_PASSWORD` и хранит cookies в памяти 6 часов. После любой неудачи входа повтор возможен через 5 минут, чтобы не заблокировать аккаунт. API публичный, поэтому аккаунт работает только для запросов с заголовком `X-Api-Token`, равным `REZKA_ACCOUNT_TOKEN`; остальные идут как гости. Cookies уходят только в `/ajax/get_cdn_series/`.
+
+### 5.6 Кеш (`_cache.py`)
+
+Память процесса: карточки — 6 часов, поиск, серии и файлы — 10 минут. Ошибки не кешируются. Файлы для аккаунта и для гостя хранятся под разными ключами.
+
 ---
 
 ## 6. Прокси (`PROXIES_LIST`)
@@ -230,14 +225,15 @@ for elem in season_elems:
 
 | Источник ошибки | Где | Что происходит |
 |---|---|---|
-| Сетевая/HTTP-ошибка Rezka | `_base.py:44-47` | `response.raise_for_status()` бросает; ловится `except httpx.HTTPError`, логируется `logger.warning`, **пробрасывается дальше**. Роутеры не ловят → FastAPI отдаёт **500 Internal Server Error**. |
-| Пустая обфусцированная строка | `_decoder.py:28-29` | `ValueError` → 500. |
-| Ошибка декодирования base64/мусора | `_decoder.py:34-35` | Любое исключение оборачивается в `Exception("Error during decoding: ...")` → 500. |
-| `url` не строка в `get_movie_source` | `service.py:150-151` | `ValueError` → 500. |
-| Не извлечён `movie_id` в `info_movie` | `service.py:104-105` | `ValueError("Cannot extract movie_id from URL")` → 500. |
+| Сетевая/HTTP-ошибка Rezka | `_base.py` `_request` | Логируется `warning`, → `RezkaNetworkError` → **502**. |
+| `url: false` или пусто | `RezkaStream._decode_urls` | `RezkaUnavailable` → **451** (регион или аккаунт). |
+| Список потоков не декодируется или в нём нет mp4 | `RezkaStream._decode_urls` | `RezkaBadResponse` → **502**. |
+| Вместо JSON пришёл HTML (антибот) или `success: false` | `_parse_response`, `_fetch_cdn` | `RezkaBadResponse` → **502**. |
+| Аккаунт отклонён | `_session.py` | `RezkaAuthError` → **502**. |
+| `movie_url` не ведёт на страницу тайтла | `RezkaService._title_url` | `RezkaBadUrl` → **422**, запрос не уходит. |
 | Отсутствует обязательный атрибут (`data-id`, `data-season_id`, `data-episode_id`) | `service.py:80`, `:183-184` | `KeyError` → 500. |
 
-Принцип: **ошибки Rezka не глушатся** — `httpx.HTTPError` намеренно превращается в 500, чтобы клиент видел недоступность Rezka, а не пустой ответ (см. `Sync-Mate-API-WS/CLAUDE.md`: «HTTP-ошибки rezka.ag пробрасываются как `httpx.HTTPError` — это превращается в 500. Не глушите без причины»). Единственное логирование — `warning` в `_request`; стектрейс 500 формирует FastAPI.
+Принцип: **ошибки Rezka не глушатся** — клиент получает статус и причину, а не пустой ответ.
 
 ---
 

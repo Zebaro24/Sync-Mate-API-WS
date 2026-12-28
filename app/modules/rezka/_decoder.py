@@ -14,6 +14,8 @@ class StreamDecoder:
         "@@@@@!##!^^^",
         "$$!!@$$@^!@#$$@",
     ]
+    # Качества "только для вошедших" Rezka оборачивает в <span>/<img> — теги мешают разобрать метку.
+    _HTML_TAG_PATTERN = re.compile(r"<[^>]*>")
     _QUALITY_PATTERN = re.compile(r"^\[(\d+p(?:\s\w*)?)\]")
 
     @classmethod
@@ -41,6 +43,7 @@ class StreamDecoder:
 
         streams: dict[str, str] = {}
         for part in decoded.split(","):
+            part = cls._HTML_TAG_PATTERN.sub("", part)
             match = cls._QUALITY_PATTERN.match(part)
             if not match:
                 continue

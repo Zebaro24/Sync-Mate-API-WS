@@ -1,27 +1,43 @@
 import logging
 import re
-from typing import List
+from typing import List, cast
 
 from bs4 import BeautifulSoup
 
 from app.modules.rezka._base import RezkaBase
+from app.modules.rezka._cache import CARD_TTL, SHORT_TTL, TtlCache
 from app.modules.rezka._decoder import StreamDecoder
+from app.modules.rezka._files import file_sizes, quality_height
+from app.modules.rezka._session import RezkaSession
+from app.modules.rezka.errors import RezkaBadResponse, RezkaBadUrl, RezkaUnavailable
 from app.modules.rezka.schemas import (
+    EpisodeRef,
+    EpisodesResponse,
+    FilesResponse,
     InfoMovieResponse,
     MovieQuickSearchResponse,
     MovieResponse,
     MovieSearchResponse,
     QuickInfoMovieResponse,
     SeriesResponse,
+    VideoFile,
 )
 
 logger = logging.getLogger(__name__)
 
 # Извлечение числового ID сезона из текста ("Сезон 2", "Season 2", "2-й сезон" и т.п.).
 _SEASON_NUMBER_RE = re.compile(r"\d+")
+# Путь страницы тайтла: сам по себе либо в ссылке на любое зеркало, хоть посреди текста.
+_TITLE_LINK_RE = re.compile(
+    r"(?:^|https?://[^\s/?#@]*rezka[^\s/?#@]*)(/(?:[\w-]+/)*\d+-[\w-]+(?:\.html)?)(?=$|[\s?#/])", re.IGNORECASE
+)
+_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
 
 class RezkaService(RezkaBase):
+    def __init__(self) -> None:
+        self._cache = TtlCache()
+
     async def quick_search(self, movie_name: str) -> List[MovieQuickSearchResponse]:
         soup = await self.post("/engine/ajax/search.php", data={"q": movie_name})
 
@@ -68,13 +84,18 @@ class RezkaService(RezkaBase):
         )
 
     async def search(self, movie_name: str, limit: int = 0) -> List[MovieSearchResponse]:
+        key = ("search", " ".join(movie_name.split()).casefold())
+        results = await self._cache.get(key, SHORT_TTL, lambda: self._load_search(movie_name))
+        return results[:limit] if limit > 0 else results
+
+    async def _load_search(self, movie_name: str) -> List[MovieSearchResponse]:
         soup = await self.get(
             "/search/",
             params={"do": "search", "subaction": "search", "q": movie_name},
         )
 
         results = []
-        for movie_elem in soup.select("div.b-content__inline_item", limit=limit):
+        for movie_elem in soup.select("div.b-content__inline_item"):
             inline_elem = movie_elem.select_one("div.b-content__inline_item-link")
             img_tag = movie_elem.select_one("img")
             results.append(
@@ -87,10 +108,33 @@ class RezkaService(RezkaBase):
                     url=str(movie_elem.get("data-url", "")),
                 )
             )
-        logger.debug("Rezka search '%.80s' limit=%d → %d result(s)", movie_name, limit, len(results))
+        logger.debug("Rezka search '%.80s' → %d result(s)", movie_name, len(results))
         return results
 
+    @classmethod
+    def _title_url(cls, link: str) -> str:
+        """Ссылка с любого зеркала -> страница на настроенном сайте. Из присланного адреса берётся только путь,
+        поэтому сервер никогда не ходит на чужой хост."""
+        match = _TITLE_LINK_RE.search(link)
+        if match is None:
+            raise RezkaBadUrl()
+        return str(cls.URL.join(match.group(1)))
+
+    @staticmethod
+    def _parse_facts(soup: BeautifulSoup) -> dict[str, str]:
+        """Таблица под постером: «Страна», «Время», «Возраст» и т.д."""
+        facts: dict[str, str] = {}
+        for row in soup.select("table.b-post__info tr"):
+            label, _, value = re.sub(r"\s+", " ", row.get_text(" ", strip=True)).partition(":")
+            if value.strip():
+                facts[label.strip().lower()] = value.strip().replace(" ,", ",").rstrip(".")
+        return facts
+
     async def info_movie(self, movie_url: str) -> InfoMovieResponse:
+        url = self._title_url(movie_url)
+        return await self._cache.get(("card", url), CARD_TTL, lambda: self._load_card(url))
+
+    async def _load_card(self, movie_url: str) -> InfoMovieResponse:
         soup = await self.get(movie_url)
 
         re_player_initializer = re.compile(r"sof\.tv\.(initCDNMoviesEvents|initCDNSeriesEvents)\((\d+),\s?(\d+),")
@@ -105,7 +149,7 @@ class RezkaService(RezkaBase):
         else:
             match = re.search(r"/(\d+)-", movie_url)
             if match is None:
-                raise ValueError(f"Cannot extract movie_id from URL: {movie_url}")
+                raise RezkaBadUrl()
             movie_id = int(match.group(1))
             content_type, translate_id = None, None
 
@@ -128,13 +172,10 @@ class RezkaService(RezkaBase):
         if not translators and translate_id:
             translators[translate_id] = None
 
-        logger.debug(
-            "Rezka info_movie %.80s → type=%s translators=%d genres=%d",
-            movie_url,
-            content_type,
-            len(translators),
-            len(genres),
-        )
+        facts = self._parse_facts(soup)
+        year = _YEAR_RE.search(facts.get("дата выхода") or facts.get("год") or "")
+        cover = soup.select_one(".b-sidecover img")
+
         return InfoMovieResponse(
             id=movie_id,
             title=self.get_text(soup.select_one("div.b-post__title")) or "",
@@ -146,22 +187,96 @@ class RezkaService(RezkaBase):
             url=movie_url,
             content_type=content_type,
             translators=translators,
+            default_translator=translate_id if translate_id in translators else None,
+            image=str(cover.get("src") or "") if cover else "",
+            year=int(year.group()) if year else None,
+            duration=facts.get("время"),
+            country=facts.get("страна"),
+            age=(facts.get("возраст") or "").split(" ")[0] or None,
+            status=self.get_text(soup.select_one(".b-post__infolast")),
         )
 
 
 class RezkaStream(RezkaBase):
-    async def get_movie_source(self, movie_id: int, translator_id: int) -> MovieResponse:
-        response = await self.post(
-            "/ajax/get_cdn_series/",
-            data={"id": movie_id, "translator_id": translator_id, "action": "get_movie"},
-            is_json=True,
+    def __init__(self) -> None:
+        self._session = RezkaSession()
+        self._cache = TtlCache()
+
+    async def _fetch_cdn(self, data: dict, use_account: bool) -> dict:
+        cookies = await self._session.cookies() if use_account else None
+        response = cast(
+            dict,
+            await self._request("POST", "/ajax/get_cdn_series/", data=data, is_json=True, cookies=cookies),
         )
+        if response.get("success") is False:
+            raise RezkaBadResponse(f"Rezka refused the request: {response.get('message') or 'no reason given'}")
+        return response
+
+    @staticmethod
+    def _decode_urls(response: dict) -> dict[str, str]:
+        """Rezka отвечает success=true и url=false, когда видео закрыто для региона или гостя."""
         url_value = response.get("url")
+        if not url_value:
+            raise RezkaUnavailable()
         if not isinstance(url_value, str):
-            raise ValueError(f"url must be str, got {type(url_value).__name__}")
-        urls = StreamDecoder.decode(url_value)
-        logger.debug("Rezka get_movie_source id=%d translator=%d → %d quality(ies)", movie_id, translator_id, len(urls))
-        return MovieResponse(urls=urls)
+            raise RezkaBadResponse(f"url must be str, got {type(url_value).__name__}")
+        try:
+            urls = StreamDecoder.decode(url_value)
+        except Exception as exc:
+            raise RezkaBadResponse("Cannot decode the Rezka stream list") from exc
+        if not urls:
+            raise RezkaBadResponse("Rezka returned no playable mp4 streams")
+        return urls
+
+    async def get_movie_source(self, movie_id: int, translator_id: int, *, use_account: bool = False) -> MovieResponse:
+        response = await self._fetch_cdn(
+            {"id": movie_id, "translator_id": translator_id, "action": "get_movie"}, use_account
+        )
+        return MovieResponse(urls=self._decode_urls(response))
+
+    async def get_episodes(self, series_id: int, translator_id: int) -> EpisodesResponse:
+        """Сезоны и серии озвучки. Rezka отдаёт их и гостям, даже когда само видео закрыто."""
+        data = {"id": series_id, "translator_id": translator_id, "action": "get_episodes"}
+
+        async def load() -> EpisodesResponse:
+            return EpisodesResponse(seasons=self._parse_seasons(await self._fetch_cdn(data, use_account=False)))
+
+        return await self._cache.get(("episodes", series_id, translator_id), SHORT_TTL, load)
+
+    async def get_files(
+        self,
+        title_id: int,
+        translator_id: int,
+        season: int | None = None,
+        episode: int | None = None,
+        *,
+        use_account: bool = False,
+        fresh: bool = False,
+    ) -> FilesResponse:
+        """Файлы фильма (без season/episode) или серии: качества, размеры и какая серия следующая."""
+
+        async def load() -> FilesResponse:
+            following = None
+            if season is None or episode is None:
+                urls = (await self.get_movie_source(title_id, translator_id, use_account=use_account)).urls
+            else:
+                source = await self.get_series_source(title_id, translator_id, season, episode, use_account=use_account)
+                urls = source.urls
+                following = self._next_episode(source.seasons, season, episode)
+            qualities = sorted(urls, key=quality_height, reverse=True)
+            sizes = await file_sizes([urls[quality] for quality in qualities])
+            files = [VideoFile(quality=q, url=urls[q], size=size) for q, size in zip(qualities, sizes, strict=True)]
+            return FilesResponse(files=files, next=following)
+
+        key = ("files", title_id, translator_id, season, episode, use_account)
+        if fresh:
+            self._cache.drop(key)
+        return await self._cache.get(key, SHORT_TTL, load)
+
+    @staticmethod
+    def _next_episode(seasons: dict[int, list[int]], season: int, episode: int) -> EpisodeRef | None:
+        after = [(s, e) for s, episodes in seasons.items() for e in episodes if (s, e) > (season, episode)]
+        return EpisodeRef(season=min(after)[0], episode=min(after)[1]) if after else None
 
     async def get_series_source(
         self,
@@ -169,16 +284,22 @@ class RezkaStream(RezkaBase):
         translator_id: int,
         season: int | None = None,
         episode: int | None = None,
+        *,
+        use_account: bool = False,
     ) -> SeriesResponse:
         data: dict = {"id": series_id, "translator_id": translator_id, "action": "get_episodes"}
-        if season:
+        if season is not None:
             data["season"] = season
-        if episode:
+        if episode is not None:
             data["episode"] = episode
 
-        response = await self.post("/ajax/get_cdn_series/", data=data, is_json=True)
+        response = await self._fetch_cdn(data, use_account)
+        urls = self._decode_urls(response)
+        return SeriesResponse(seasons=self._parse_seasons(response), urls=urls)
 
-        season_elems = BeautifulSoup(str(response["seasons"]), "html.parser").select("li")
+    @staticmethod
+    def _parse_seasons(response: dict) -> dict[int, list[int]]:
+        season_elems = BeautifulSoup(str(response.get("seasons") or ""), "html.parser").select("li")
         seasons: dict[int, list[int]] = {}
         for elem in season_elems:
             sid_attr = elem.get("data-tab_id") or elem.get("data-season_id")
@@ -190,23 +311,9 @@ class RezkaStream(RezkaBase):
             if match:
                 seasons[int(match.group(0))] = []
 
-        episode_elems = BeautifulSoup(str(response["episodes"]), "html.parser").select("li")
+        episode_elems = BeautifulSoup(str(response.get("episodes") or ""), "html.parser").select("li")
         for elem in episode_elems:
             season_id: int = int(str(elem["data-season_id"]))
             episode_id: int = int(str(elem["data-episode_id"]))
             seasons.setdefault(season_id, []).append(episode_id)
-
-        urls = StreamDecoder.decode(str(response["url"]))
-        logger.debug(
-            "Rezka get_series_source id=%d translator=%d season=%s episode=%s → %d season(s) %d quality(ies)",
-            series_id,
-            translator_id,
-            season,
-            episode,
-            len(seasons),
-            len(urls),
-        )
-        return SeriesResponse(
-            seasons=seasons,
-            urls=urls,
-        )
+        return seasons

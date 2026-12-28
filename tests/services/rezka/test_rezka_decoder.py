@@ -51,3 +51,8 @@ def test_decode_stream_base64_removes_trash_and_separator():
     s = "xx" + encoded
     result = StreamDecoder._decode_stream_base64(s)
     assert result == "data"
+
+
+def test_decode_reads_quality_wrapped_in_html():
+    playlist = '[<span class="pjs-registered-quality">1080p<img src="x"></span>]https://example.com/1080.mp4'
+    assert StreamDecoder.decode(encode_data(playlist)) == {"1080p": "https://example.com/1080.mp4"}

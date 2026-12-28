@@ -1,9 +1,11 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 from bs4 import BeautifulSoup
 
 from app.modules.rezka._base import RezkaBase
+from app.modules.rezka.errors import RezkaBadResponse, RezkaNetworkError
 
 
 def test_get_random_proxy_returns_none_when_empty():
@@ -26,6 +28,12 @@ def test_parse_response_json(mocker):
 
     result = base._parse_response(response, is_json=True)
     assert result == {"ok": True}
+
+
+def test_parse_response_reports_html_instead_of_json():
+    response = httpx.Response(200, text="<!doctype html><title>Проверяем, что вы не бот!</title>")
+    with pytest.raises(RezkaBadResponse):
+        RezkaBase._parse_response(response, is_json=True)
 
 
 def test_parse_response_html(mocker):
@@ -67,9 +75,7 @@ async def test_post_calls_request(mocker):
 
 @pytest.mark.asyncio
 async def test_request_raises_for_status(mocker):
-    """При HTTP-ошибке _request должен пробросить httpx.HTTPError."""
-    import httpx
-
+    """HTTP-ошибка Rezka — это понятный 502, а не голый 500."""
     base = RezkaBase()
 
     class _MockResponse:
@@ -93,7 +99,7 @@ async def test_request_raises_for_status(mocker):
 
     mocker.patch("app.modules.rezka._base.httpx.AsyncClient", return_value=_MockClient())
 
-    with pytest.raises(httpx.HTTPError):
+    with pytest.raises(RezkaNetworkError):
         await base._request("GET", "/page")
 
 

@@ -6,13 +6,13 @@ PORT ?= 8000
 # ─── Docker ──────────────────────────────────────────────────────────────────
 
 up:
-	docker compose -p sync-mate up -d --build
+	docker compose up -d --build
 
 down:
-	docker compose -p sync-mate down
+	docker compose down
 
 logs:
-	docker compose -p sync-mate logs -f
+	docker compose logs -f
 
 # ─── Local dev ───────────────────────────────────────────────────────────────
 

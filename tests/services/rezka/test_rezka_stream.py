@@ -1,15 +1,20 @@
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from app.modules.rezka._decoder import StreamDecoder
+from app.modules.rezka._files import file_sizes
+from app.modules.rezka.errors import RezkaBadResponse, RezkaUnavailable
 from app.modules.rezka.schemas import MovieResponse, SeriesResponse
 from app.modules.rezka.service import RezkaStream
 
 
 @pytest.fixture
-def service():
-    return RezkaStream()
+def service(mocker):
+    stream = RezkaStream()
+    mocker.patch.object(stream._session, "cookies", AsyncMock(return_value=None))
+    return stream
 
 
 @pytest.mark.asyncio
@@ -19,7 +24,7 @@ async def test_get_movie_source_decodes(service, mocker):
     mocker.patch.object(StreamDecoder, "decode", return_value=fake_decoded)
 
     response_dict = {"url": "fake_base64"}
-    mocker.patch.object(service, "post", AsyncMock(return_value=response_dict))
+    mocker.patch.object(service, "_request", AsyncMock(return_value=response_dict))
 
     result = await service.get_movie_source(123, 456)
     assert isinstance(result, MovieResponse)
@@ -40,7 +45,7 @@ async def test_get_series_source_decodes(service, mocker):
             '<li data-season_id="2" data-episode_id="1"></li>'
         ),
     }
-    mocker.patch.object(service, "post", AsyncMock(return_value=response_dict))
+    mocker.patch.object(service, "_request", AsyncMock(return_value=response_dict))
 
     result = await service.get_series_source(123, 456)
     assert isinstance(result, SeriesResponse)
@@ -51,15 +56,118 @@ async def test_get_series_source_decodes(service, mocker):
 @pytest.mark.asyncio
 async def test_get_series_source_with_localized_season_names(service, mocker):
     """Парсер должен находить номер сезона даже если текст не 'Season X'."""
-    mocker.patch.object(StreamDecoder, "decode", return_value={})
+    mocker.patch.object(StreamDecoder, "decode", return_value={"720p": "url.mp4"})
 
     response_dict = {
         "url": "x",
         "seasons": "<li>Сезон 1</li><li>Сезон 2</li>",
         "episodes": '<li data-season_id="1" data-episode_id="1"></li>',
     }
-    mocker.patch.object(service, "post", AsyncMock(return_value=response_dict))
+    mocker.patch.object(service, "_request", AsyncMock(return_value=response_dict))
 
     result = await service.get_series_source(123, 456)
     assert 1 in result.seasons
     assert 2 in result.seasons
+
+
+@pytest.mark.asyncio
+async def test_region_block_is_reported_as_unavailable(service, mocker):
+    """success=true + url=false — видео закрыто для региона/гостя, а не ошибка декодера."""
+    blocked = {"success": True, "url": False, "seasons": "", "episodes": ""}
+    mocker.patch.object(service, "_request", AsyncMock(return_value=blocked))
+
+    with pytest.raises(RezkaUnavailable) as movie:
+        await service.get_movie_source(981, 56)
+    with pytest.raises(RezkaUnavailable):
+        await service.get_series_source(646, 1)
+    assert movie.value.status_code == 451
+
+
+@pytest.mark.asyncio
+async def test_refused_request_keeps_rezka_message(service, mocker):
+    mocker.patch.object(service, "_request", AsyncMock(return_value={"success": False, "message": "expired"}))
+
+    with pytest.raises(RezkaBadResponse) as excinfo:
+        await service.get_movie_source(981, 56)
+    assert "expired" in excinfo.value.detail
+
+
+@pytest.mark.asyncio
+async def test_account_cookies_are_sent_only_on_demand(service, mocker):
+    cookies = httpx.Cookies({"dle_user_id": "42"})
+    mocker.patch.object(service._session, "cookies", AsyncMock(return_value=cookies))
+    mocker.patch.object(StreamDecoder, "decode", return_value={"720p": "url.mp4"})
+    request = mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": "x"}))
+
+    await service.get_movie_source(981, 56, use_account=True)
+    assert request.await_args.kwargs["cookies"] is cookies
+    await service.get_movie_source(981, 56)
+    assert request.await_args.kwargs["cookies"] is None
+
+
+@pytest.mark.asyncio
+async def test_episodes_are_listed_even_when_video_is_blocked(service, mocker):
+    response = {
+        "success": True,
+        "url": False,
+        "seasons": '<li data-tab_id="1">Сезон 1</li>',
+        "episodes": '<li data-season_id="1" data-episode_id="1"></li><li data-season_id="1" data-episode_id="2"></li>',
+    }
+    mocker.patch.object(service, "_request", AsyncMock(return_value=response))
+    assert (await service.get_episodes(646, 1)).seasons == {1: [1, 2]}
+
+
+@pytest.mark.asyncio
+async def test_files_carry_sizes_best_first_and_the_next_episode(service, mocker):
+    mocker.patch.object(StreamDecoder, "decode", return_value={"360p": "a", "1080p": "b"})
+    sizes = mocker.patch("app.modules.rezka.service.file_sizes", AsyncMock(return_value=[900, None]))
+    response = {
+        "url": "x",
+        "seasons": '<li data-tab_id="1"></li><li data-tab_id="2"></li>',
+        "episodes": '<li data-season_id="1" data-episode_id="9"></li><li data-season_id="2" data-episode_id="1"></li>',
+    }
+    request = mocker.patch.object(service, "_request", AsyncMock(return_value=response))
+
+    result = await service.get_files(646, 1, 1, 9)
+    assert [(f.quality, f.url, f.size) for f in result.files] == [("1080p", "b", 900), ("360p", "a", None)]
+    assert result.next is not None and (result.next.season, result.next.episode) == (2, 1)
+    sizes.assert_awaited_once_with(["b", "a"])
+
+    await service.get_files(646, 1, 1, 9)
+    assert request.await_count == 1
+    await service.get_files(646, 1, 1, 9, fresh=True)
+    assert request.await_count == 2
+    assert (await service.get_files(646, 1, 2, 1)).next is None
+
+
+@pytest.mark.asyncio
+async def test_guest_never_gets_files_cached_for_the_account(service, mocker):
+    mocker.patch.object(StreamDecoder, "decode", return_value={"720p": "a"})
+    mocker.patch("app.modules.rezka.service.file_sizes", AsyncMock(return_value=[1]))
+    mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": "x"}))
+    await service.get_files(1, 2, use_account=True)
+
+    mocker.patch.object(service, "_request", AsyncMock(return_value={"success": True, "url": False}))
+    with pytest.raises(RezkaUnavailable):
+        await service.get_files(1, 2)
+
+
+@pytest.mark.asyncio
+async def test_sizes_survive_a_silent_cdn_and_refuse_plain_http(monkeypatch):
+    seen = []
+
+    def cdn(request):
+        seen.append(str(request.url))
+        if "redirect" in request.url.path:
+            return httpx.Response(302, headers={"location": "http://192.168.0.1/x"})
+        return (
+            httpx.Response(200, headers={"content-length": "42"}) if "ok" in request.url.path else httpx.Response(404)
+        )
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.modules.rezka._files.httpx.AsyncClient", lambda **kw: real(transport=httpx.MockTransport(cdn), **kw)
+    )
+    urls = ["https://cdn.test/ok", "https://cdn.test/gone", "https://cdn.test/redirect", "http://cdn.test/ok"]
+    assert await file_sizes(urls) == [42, None, None, None]
+    assert not any(url.startswith("http://") for url in seen)

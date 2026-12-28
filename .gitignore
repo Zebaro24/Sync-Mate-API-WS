@@ -204,9 +204,14 @@ cython_debug/
 .cursorindexingignore
 
 # Claude Code (локальные настройки агента — не для репозитория)
-.claude/
+.claude/*
+!.claude/project.json
 
 # Marimo
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+
+_ideas/
+_temp/
+_secrets/
