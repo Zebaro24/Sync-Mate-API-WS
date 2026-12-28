@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1 — 2026-12-28
+
+### Fixed
+
+- An endless link is refused at once instead of keeping the server busy.
+
+The first version deployed since v0.2.6: everything under v0.3.0 arrives with it.
+
 ## v0.3.0 — 2026-12-28
 
 ### Added
