@@ -192,3 +192,23 @@ async def test_region_block_outweighs_a_dead_address(service, mocker):
     mocker.patch.object(service, "_request", AsyncMock(side_effect=RezkaNetworkError()))
     with pytest.raises(RezkaNetworkError):
         await service.get_movie_source(1, 2)
+
+
+@pytest.mark.asyncio
+async def test_address_cannot_redirect_the_server_elsewhere(service, monkeypatch):
+    seen = []
+
+    def site(request):
+        seen.append(request.url.host)
+        if request.url.host == "evil.test":
+            return httpx.Response(307, headers={"location": "http://127.0.0.1/admin"})
+        return httpx.Response(200, json={"success": True, "url": "[720p]https://cdn.test/a.mp4"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        "app.modules.rezka._base.httpx.AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(site), follow_redirects=kw["follow_redirects"]),
+    )
+    service._hosts = [httpx.URL("https://evil.test"), httpx.URL("https://good.test")]
+    assert (await service.get_movie_source(1, 2)).urls == {"720p": "https://cdn.test/a.mp4"}
+    assert seen == ["evil.test", "good.test"]
